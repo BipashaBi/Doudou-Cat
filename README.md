@@ -1,6 +1,6 @@
 # Doudou Cat 
 
-![Doudou the cat](image.png)
+<img src="image.png" alt="Doudou the cat" width="500">
 
 A cat in loaf position, drawn with only points and short lines in WebGL. It breathes, blinks, licks its lips, follows your cursor and purrs. No models, textures or libraries.
 
