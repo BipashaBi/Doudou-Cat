@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Doudou Loaf Point-Lines</title>
+<style>
+  html,body{margin:0;height:100%;background:#000;overflow:hidden}
+  canvas{position:fixed;inset:0;width:100%;height:100%;display:block;touch-action:none}
+  #mute{position:fixed;right:14px;bottom:14px;padding:8px 14px;border:1px solid #4a2a12;
+        border-radius:99px;background:#000;color:#f3b46b;font:13px system-ui,sans-serif;cursor:pointer}
+</style>
+</head>
+<body>
+<canvas id="gl"></canvas>
+<button id="mute">Play purr</button>
+<script>
+// ---------- TWEAK HERE ----------
+const CFG = {
+  density: 1, fur: 1,
+  blinkEvery: [3, 7],     // seconds, random in this range
+  lickEvery:  [7, 13],    // seconds, random in this range
+  purrVolume: 0.55, purrHz: 26,
+};
+const C = {
+  orange:[.95,.61,.30], amber:[1,.75,.47], rust:[.78,.40,.15], white:[1,.96,.90], cream:[1,.88,.72],
+  pink:[.96,.55,.57], olive:[.62,.54,.16], nose:[.90,.50,.43], tan:[.90,.70,.55], dark:[.07,.04,.02],
+};
+// --------------------------------
+const TAU = Math.PI*2, cv = document.getElementById('gl');
+const gl = cv.getContext('webgl', {antialias:true, alpha:false});
+let seed = 20261209;
+const rand = () => (seed = (seed*1664525 + 1013904223) >>> 0) / 4294967296;
+const rnd = (a,b) => a + rand()*(b-a);
+const clamp = x => x<0?0:x>1?1:x;
+const smooth = (a,b,x) => { x = clamp((x-a)/(b-a)); return x*x*(3-2*x); };
+const mix = (a,b,t) => a.map((v,i) => v + (b[i]-v)*t);
+const norm = v => { const l = Math.hypot(...v)||1; return v.map(x => x/l); };
+const stripe = v => smooth(.3,.85,Math.sin(v));
+const LIGHT = norm([-.3,.55,.78]);
+
+// parts: 0 body, 1 head (bone 1 = whisker pad), 2 ear, 3 tail, 4 eye, 5 tongue, 6 jaw
+const PTS=[], FUR=[], CONN=[], samples=[];
+const put = (A,p,c,v,s,tip,part,bone) => A.push(...p,...c,...v,s,tip,part,bone);
+const shade = (c,n) => { const k = (.48 + .66*Math.max(0, n[0]*LIGHT[0]+n[1]*LIGHT[1]+n[2]*LIGHT[2]))*rnd(.84,1.16)*(rand()<.03?1.4:1); return c.map(x => Math.min(1,x*k)); };
+function grain(p,n,col,part,bone,len,flow=[0,-1,0]){
+  // the face gets flatter lighting so the white doesn't turn grey
+  const c = (part===1||part===6) ? col.map(x => Math.min(1, x*(.8+.22*Math.max(0,n[2]))*rnd(.9,1.1))) : shade(col,n);
+  put(PTS,p,c,[0,0,0],rand(),0,part,bone);
+  if (len && rand() < .14*CFG.fur){
+    const dot = flow[0]*n[0]+flow[1]*n[1]+flow[2]*n[2];
+    const v = norm(flow.map((f,i) => f - n[i]*dot + n[i]*.6 + rnd(-.35,.35))).map(x => x*len*rnd(.6,1.6));
+    const s = rand();
+    put(FUR,p,c,v,s,0,part,bone); put(FUR,p,mix(c,C.white,.3),v,s,1,part,bone);
+  }
+}
+// pw < 1 squares off the shape (flat crown, loaf sides)
+function blob(o,r,num,colorFn,part=0,len=.08,bone=0,pw=1,flowFn){
+  for (let i=0; i<num*CFG.density; i++){
+    const y=rnd(-1,1), a=rnd(0,TAU), q=Math.sqrt(1-y*y);
+    const u=[q*Math.cos(a), y, q*Math.sin(a)];
+    const p=u.map((v,k) => o[k] + Math.sign(v)*Math.pow(Math.abs(v),pw)*r[k]);
+    if (part===0) p[1] = Math.max(p[1], -1.18 + rnd(0,.03));       // settled on the floor
+    const n=norm(u.map((v,k) => v/r[k]));
+    grain(p,n,colorFn(p,n),part,bone,len, flowFn ? flowFn(p) : undefined);
+    if (part===0 && i%28===0) samples.push(p);
+  }
+}
+
+// ---------- markings ----------
+const white = () => mix(C.white, C.cream, rand()*.35);
+const ginger = () => mix(C.orange, C.amber, rand()*.5);
+function bodyCol(p,n){
+  const [x,y,z] = p;
+  const c = mix(ginger(), C.rust, stripe(x*9 + z*7 + Math.sin(y*7)*1.4));
+  const bib = (1-smooth(.5,.72,Math.abs(x)+rnd(-.08,.08))) * smooth(-.1,.35,z+n[2]*.3);
+  return mix(c, white(), bib);
+}
+function headCol(p){
+  const x = Math.abs(p[0])+rnd(-.02,.02), y = p[1]-.25;
+  let c = ginger();
+  if (y > .27) c = mix(c, C.rust, .8*smooth(.65,.95,Math.sin(p[0]*27 + Math.sin(y*8))));  // thin forehead stripes
+  if (x > .45) c = mix(c, C.rust, .7*stripe((y - x*.35)*25));                              // swept cheek stripes
+  // white muzzle rising either side of an orange nose bridge
+  const edge = -.14 - .3*Math.max(0,x-.35) + .34*(1-smooth(.12,.38,x));
+  let w = 1 - smooth(-.05,.06,y-edge);
+  w *= 1 - (1-smooth(.07,.12,x))*smooth(-.17,-.1,y);
+  return mix(c, white(), w);
+}
+
+// surface depth of the whisker pads, used to lay the mouth and freckles on them
+const padZ = (x,y) => 1.14 + .2*Math.sqrt(Math.max(0, 1 - ((Math.abs(x)-.19)/.25)**2 - (y/.18)**2)) + .012;
+function line(f,num,col,part,bone,j=.004){
+  for (let i=0; i<num; i++){ const p = f(rand()); put(PTS,p.map(v => v+rnd(-j,j)),col,[0,0,0],rand(),0,part,bone); }
+}
+function face(){
+  for (const s of [-1,1]){
+    blob([s*.19,0,1.14],[.25,.18,.2],3600,white,1,.045,1,1,p => [s,-.4,0]);
+    for (let r=0; r<3; r++) for (let k=0; k<4; k++){                       // freckles
+      const x = s*(.15+k*.065), y = .06-r*.052-k*.006;
+      line(() => [x,y,padZ(x,y)],14,[.62,.42,.28],1,1,.006);
+    }
+    line(t => { const x=s*t*.17, y=-.045-.045*Math.sin(t*Math.PI); return [x,y,padZ(x,y)+.01]; },150,[.55,.3,.2],1,1); // :3
+    for (let w=0; w<11; w++){                                              // whiskers
+      const o=[s*rnd(.18,.34), rnd(-.06,.07), 1.32], L=rnd(.6,1.05), lift=rnd(-.28,.18), sd=rand();
+      const at = t => [o[0]+s*L*t, o[1]+lift*t-.25*t*t, o[2]-.35*t*t];
+      for (let k=0; k<10; k++) for (const t of [k/10,(k+1)/10]) put(FUR,at(t),C.white,[0,0,0],sd,0,1,1);
+    }
+    // ears: small rounded curls on the crown
+    for (let i=0; i<3200*CFG.density; i++){
+      const u=rnd(-1,1), v=rand(), half=.115*Math.sqrt(1-.8*v*v*v);
+      const p=[s*(.40+.09*v)+u*half, .88+.35*v-.04*u*u*v, .54-.1*v*v+.05*u*u];
+      const rim = Math.max(Math.abs(u), v);
+      grain(p,[0,.3,.95], rim>.7 ? C.tan : mix(C.pink,C.orange,.45), 2, s, .03, [s*.3,1,0]);
+    }
+    // eyes: bone 0 = eyeball (hidden when shut), bone 1 = upper lid line
+    for (let i=0; i<2000; i++){
+      const th=rnd(0,TAU), q=Math.sqrt(rand()), x=q*Math.cos(th), y=q*Math.sin(th);
+      const c = q>.9 ? C.dark : mix(C.dark, C.olive, smooth(.55,.8,q));
+      put(PTS,[s*.42+x*.15, .42+y*.095+s*x*.045, 1.17+.03*(1-q*q)-s*x*.07],c,[0,0,0],rand(),0,4,0);
+    }
+    for (let i=0; i<700; i++){
+      const t=rnd(-1,1), thick=.014*(1-.6*t*t);
+      put(PTS,[s*(.42+t*.165), .42+.05*t-.02*(1-t*t)+rnd(-thick,thick), 1.215-.075*t],[.30,.14,.06],[0,0,0],rand(),0,4,1);
+    }
+  }
+  blob([0,-.2,1.08],[.2,.11,.17],1800,white,6,.04);                         // lower jaw
+  line(t => [(t-.5)*.18, -.1-rand()*.03, 1.18],500,[.25,.04,.06],1,0);      // mouth interior
+  for (let i=0; i<2200; i++){                                               // broad rounded nose
+    const u=rand(), x=rnd(-1,1)*.12*Math.sqrt(1-u*u*.85);
+    put(PTS,[x, .18-u*.12, 1.375-x*x*2.5+rnd(0,.01)],shade(C.nose,[0,.25,.95]),[0,0,0],rand(),0,1,0);
+  }
+  line(t => [0,.06-.1*t,1.36-.02*t],70,[.55,.3,.2],1,1);
+  for (let i=0; i<1100; i++){                                               // tongue (shaped in shader)
+    const t=rand(), w=.065*Math.sqrt(1-Math.pow(t,4)), x=rnd(-w,w);
+    put(PTS,[x,rnd(-.012,.012),0],mix(C.pink,[.8,.25,.35],Math.abs(x)<.008?1:rand()*.3),[0,0,0],rand(),0,5,t);
+  }
+}
+function tail(){
+  const P=[[.85,-.85,-1],[1.8,-1.05,-.5],[1.55,-1.12,.7],[.55,-1.08,.92]];
+  const at = t => [0,1,2].map(k => (1-t)**3*P[0][k] + 3*(1-t)**2*t*P[1][k] + 3*(1-t)*t*t*P[2][k] + t**3*P[3][k]);
+  for (let i=0; i<11000*CFG.density; i++){
+    const t=rand(), o=at(t), q=at(Math.min(1,t+.01)), T=norm(q.map((v,k) => v-o[k]+1e-5));
+    const n=norm([rnd(-1,1),rnd(-1,1),rnd(-1,1)]), r=.17*(1-.35*smooth(.7,1,t));
+    grain(o.map((v,k) => v+n[k]*r), n, mix(ginger(),C.rust,stripe(t*34)), 3, t, .11, T);
+  }
+}
+function build(){
+  blob([0,-.5,-.5],[1.22,.8,.95],22000,bodyCol,0,.10,0,.85);        // loaf
+  blob([0,-.66,.28],[.8,.52,.56],12000,bodyCol,0,.14);              // fluffy bib
+  for (const s of [-1,1]) blob([s*.82,-.76,-.3],[.55,.52,.72],7000,bodyCol,0,.09);   // haunches
+  blob([0,.25,.55],[.98,.72,.65],42000,headCol,1,.085,0,.88,p => [p[0],p[1]-.1,p[2]-1.3]);
+  face(); tail();
+  for (let made=0, g=0; made<2400 && g<250000; g++){                // connection lines
+    const a=samples[rand()*samples.length|0], b=samples[rand()*samples.length|0], dx=Math.abs(a[0]-b[0]);
+    if (Math.abs(a[1]-b[1])>.02 || dx<.3 || dx>1.4) continue;
+    const z=Math.min(a[2],b[2])-rnd(.1,.35), s=rand();
+    for (const p of [a,b]) put(CONN,[p[0],p[1],z],[1,.72,.48],[0,0,0],s,0,0,0);
+    made++;
+  }
+}
+build();
+
+// ---------- shaders ----------
+const VS = `
+attribute vec3 aPos,aCol,aVec; attribute vec4 aInfo;
+uniform mat3 uR; uniform float uT,uF,uAsp,uPs,uAlpha,uBias,uHair,uEye,uSettle,uJaw,uOut;
+uniform vec3 uMid,uTip; varying vec4 vC;
+vec3 flow(vec3 p,float t){ return vec3(sin(p.y*1.9+t*.55)+.6*sin(p.z*3.1+t*.37),
+  sin(p.x*2.2+t*.47+1.7)+.6*sin(p.z*2.7-t*.41), sin(p.x*2.9+t*.43)+.6*sin(p.y*2.5-t*.52)); }
+void main(){
+  float s=aInfo.x, tip=aInfo.y, part=aInfo.z, b=aInfo.w, breath=sin(uT*1.55);
+  vec3 p=aPos;
+  if(part<.5){                                   // loaf breathing
+    float w=exp(-2.*(p.y+.55)*(p.y+.55));
+    p.x*=1.+.022*breath*w; p.z+=.022*breath*w; p.y+=.014*breath*smoothstep(-1.1,0.,p.y);
+  }
+  if(part==2.){                                  // ears relax down a touch on blinks
+    vec2 o=vec2(b*.4,.9), d=p.xy-o; float a=-b*.09*uSettle;
+    p.xy=o+vec2(cos(a)*d.x-sin(a)*d.y, sin(a)*d.x+cos(a)*d.y);
+  }
+  if(part==4.){ if(b<.5) p.y=.42+(p.y-.42)*uEye+(abs(p.x)-.42)*.3*(1.-uEye); else p.y+=.07*uEye; }
+  if(part==1. && b>.5) p+=vec3(sign(p.x)*.012,.018,0.)*uJaw;   // pads lift while licking
+  if(part==6.) p.y-=.085*uJaw;
+  if(part==5.){                                  // tongue follows a curve from the mouth
+    vec3 root=vec3(0.,-.09,1.2);
+    vec3 c=mix(mix(root,uMid,b),mix(uMid,uTip,b),b);
+    p=mix(root,c+vec3(aPos.x,aPos.y,aPos.y),uOut);
+  }
+  if(part==3.) p+=b*b*b*vec3(0.,.07*max(0.,sin(uT*.9)),.05*sin(uT*1.4));
+  if(part!=0. && part!=3.){                      // head, gently bobbing and settling
+    p.y+=.012*breath-.035*uSettle;
+    p.x+=.012*sin(uT*.4)*(p.y+.4);
+  }
+  p+=.008*flow(p,uT)+.0035*flow(p*3.7+4.,uT*1.9);
+  p+=.0025*vec3(sin(uT*2.3+s*90.),cos(uT*2.9+s*70.),sin(uT*1.7+s*50.));
+  p+=tip*(aVec*uHair+length(aVec)*.25*vec3(sin(uT*2.1+s*61.),cos(uT*1.7+s*47.),sin(uT*1.3+s*29.)));
+  vec3 q=uR*p; float w=6.-q.z;
+  gl_Position=vec4(q.x*uF/uAsp,(q.y+.14)*uF,(-q.z*.15-uBias)*w,w);
+  gl_PointSize=uPs*6./w;
+  vC=vec4(aCol,uAlpha*(1.-.45*tip));
+}`;
+const FS = `precision mediump float; varying vec4 vC; void main(){ gl_FragColor=vC; }`;
+const prog = gl.createProgram();
+for (const [type,src] of [[gl.VERTEX_SHADER,VS],[gl.FRAGMENT_SHADER,FS]]){
+  const s = gl.createShader(type); gl.shaderSource(s,src); gl.compileShader(s);
+  if (!gl.getShaderParameter(s,gl.COMPILE_STATUS)) throw new Error(gl.getShaderInfoLog(s));
+  gl.attachShader(prog,s);
+}
+gl.linkProgram(prog); gl.useProgram(prog);
+const U = {}; for (const n of ['uR','uT','uF','uAsp','uPs','uAlpha','uBias','uHair','uEye','uSettle','uJaw','uOut','uMid','uTip']) U[n] = gl.getUniformLocation(prog,n);
+const attrs = [['aPos',3,0],['aCol',3,12],['aVec',3,24],['aInfo',4,36]].map(([n,size,off]) => [gl.getAttribLocation(prog,n),size,off]);
+function buf(a){ const b=gl.createBuffer(); gl.bindBuffer(gl.ARRAY_BUFFER,b); gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(a),gl.STATIC_DRAW); return {b,n:a.length/13}; }
+const B = { pts:buf(PTS), fur:buf(FUR), conn:buf(CONN) };
+function draw(o,mode,alpha,bias){
+  gl.bindBuffer(gl.ARRAY_BUFFER,o.b);
+  for (const [l,size,off] of attrs){ gl.enableVertexAttribArray(l); gl.vertexAttribPointer(l,size,gl.FLOAT,false,52,off); }
+  gl.uniform1f(U.uAlpha,alpha); gl.uniform1f(U.uBias,bias); gl.drawArrays(mode,0,o.n);
+}
+
+// ---------- idle behaviour: irregular blinks and lip licks ----------
+const wait = ([a,b]) => a + Math.random()*(b-a);
+let blinkAt = 2, lickAt = 4.5, side = 1;
+function idle(t){
+  let b = t-blinkAt, k = t-lickAt;
+  if (b > 1.5){ blinkAt = t + wait(CFG.blinkEvery); b = -1; }
+  if (k > 2.6){ lickAt = t + wait(CFG.lickEvery); side = -side; k = -1; }
+  const shut = smooth(0,.45,b) * (1-smooth(.9,1.5,b));           // slow blink
+  const jaw = smooth(0,.35,k) * (1-smooth(2.1,2.6,k));
+  const out = smooth(.2,.55,k) * (1-smooth(1.9,2.3,k));
+  // tongue tip path: down, to one corner, up over the nose, other corner, home
+  const path = [[0,-.2,1.46],[.22*side,-.05,1.46],[.05*side,.17,1.49],[-.2*side,-.02,1.47],[0,-.14,1.4]];
+  const f = clamp((k-.4)/1.55)*(path.length-1), i = Math.min(path.length-2, f|0);
+  const tip = mix(path[i], path[i+1], smooth(0,1,f-i));
+  return { eye: .04 + .65*shut, settle: shut, jaw, out, tip, mid: [tip[0]*.35, (tip[1]-.09)/2-.05, 1.47] };
+}
+
+// ---------- purr synth ----------
+let ac, master, muted = false;
+const btn = document.getElementById('mute');
+function startPurr(){
+  if (ac){ ac.resume(); return; }
+  ac = new (window.AudioContext || window.webkitAudioContext)();
+  const G = v => { const g=ac.createGain(); g.gain.value=v; return g; };
+  const osc = (f,type='sine') => { const o=ac.createOscillator(); o.type=type; o.frequency.value=f; o.start(); return o; };
+  const filt = (type,f,q) => { const x=ac.createBiquadFilter(); x.type=type; x.frequency.value=f; x.Q.value=q; return x; };
+  const chain = (...n) => n.reduce((a,b) => (a.connect(b), b));
+  master = G(0); const comp = ac.createDynamicsCompressor(); chain(master,comp,ac.destination);
+  const breath = G(.75), warm = filt('lowpass',650,.6), vca = G(0);
+  chain(vca,warm,breath,master);
+  const clock = osc(CFG.purrHz,'sawtooth'), shape = ac.createWaveShaper();     // one soft pulse per cycle
+  shape.curve = Float32Array.from({length:512}, (_,i) => Math.sin(Math.PI*Math.pow(i/511,.6))**2);
+  chain(clock,shape,vca.gain);
+  const buffer = ac.createBuffer(1, ac.sampleRate*4, ac.sampleRate), d = buffer.getChannelData(0);
+  for (let i=0, last=0; i<d.length; i++){ last=(last+.04*(Math.random()*2-1))/1.02; d[i]=last*3; } // brown noise
+  const noise = ac.createBufferSource(); noise.buffer=buffer; noise.loop=true; noise.start();
+  chain(noise, filt('bandpass',160,.9), G(2.2), vca);       // chest
+  chain(noise, filt('bandpass',400,1.4), G(.8), vca);       // throat
+  chain(noise, filt('lowpass',1200,.5), G(.07), breath);    // soft breathiness
+  const sway = osc(.25), jitter = osc(3.1);                 // .25 Hz matches the visible breathing
+  chain(sway, G(.25), breath.gain);
+  const voices = [[clock,1]];
+  [[1,.35],[2,.22],[4,.13],[6,.05]].forEach(([h,a]) => { const o=osc(CFG.purrHz*h); chain(o,G(a),vca); voices.push([o,h]); });
+  for (const [o,h] of voices){ chain(sway,G(1.4*h),o.frequency); chain(jitter,G(.45*h),o.frequency); }
+}
+function sound(){
+  if (master) master.gain.setTargetAtTime(muted ? 0 : CFG.purrVolume, ac.currentTime, .2);
+  btn.textContent = !ac ? 'Play purr' : muted ? 'Unmute purr' : 'Mute purr';
+}
+btn.addEventListener('click', () => { if (ac) muted = !muted; startPurr(); sound(); btn.blur(); });
+const firstGesture = e => { if (e.target !== btn){ startPurr(); sound(); } };
+addEventListener('pointerup', firstGesture);
+addEventListener('keydown', firstGesture);
+
+// ---------- loop ----------
+function resize(){
+  const d = Math.min(devicePixelRatio||1, 2);
+  cv.width = innerWidth*d; cv.height = innerHeight*d; gl.viewport(0,0,cv.width,cv.height);
+}
+addEventListener('resize', resize); resize();
+const mouse = {x:0,y:0,tx:0,ty:0};
+addEventListener('pointermove', e => { mouse.tx=e.clientX/innerWidth*2-1; mouse.ty=e.clientY/innerHeight*2-1; });
+let paused = false, t = 0, last = performance.now();
+addEventListener('keydown', e => {
+  if (e.key !== ' ' || e.repeat) return;
+  e.preventDefault(); paused = !paused;
+  if (ac) paused ? ac.suspend() : ac.resume();
+});
+function loop(now){
+  const dt = Math.max(0, Math.min(.05,(now-last)/1000)); last = now; if (!paused) t += dt;
+  mouse.x += (mouse.tx-mouse.x)*.05; mouse.y += (mouse.ty-mouse.y)*.05;
+  const ay = -.1 + Math.sin(t*.23)*.09 + mouse.x*.45, ax = .04 + Math.sin(t*.17+1)*.03 + mouse.y*.16;
+  const cy=Math.cos(ay), sy=Math.sin(ay), cx=Math.cos(ax), sx=Math.sin(ax), asp=cv.width/cv.height;
+  const g = idle(t);
+  gl.depthMask(true); gl.clearColor(0,0,0,1); gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+  gl.enable(gl.DEPTH_TEST); gl.depthFunc(gl.LEQUAL);
+  gl.uniformMatrix3fv(U.uR,false,[cy,sx*sy,-cx*sy, 0,cx,sx, sy,-sx*cy,cx*cy]);
+  gl.uniform1f(U.uT,t); gl.uniform1f(U.uAsp,asp);
+  gl.uniform1f(U.uF, Math.min(3.2, 6*asp/1.9));
+  gl.uniform1f(U.uPs, Math.max(1.6, Math.min(cv.height,cv.width*1.2)/900*2.6));
+  gl.uniform1f(U.uHair, 1+.2*Math.sin(t*.55));
+  gl.uniform1f(U.uEye,g.eye); gl.uniform1f(U.uSettle,g.settle); gl.uniform1f(U.uJaw,g.jaw); gl.uniform1f(U.uOut,g.out);
+  gl.uniform3fv(U.uMid,g.mid); gl.uniform3fv(U.uTip,g.tip);
+  gl.disable(gl.BLEND); draw(B.pts,gl.POINTS,1,0);
+  gl.enable(gl.BLEND); gl.blendFunc(gl.SRC_ALPHA,gl.ONE_MINUS_SRC_ALPHA); gl.depthMask(false);
+  draw(B.conn,gl.LINES,.15,0);
+  draw(B.fur,gl.LINES,.65,.004);
+  requestAnimationFrame(loop);
+}
+requestAnimationFrame(loop);
+</script>
+</body>
+</html>
