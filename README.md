@@ -6,7 +6,7 @@ A cat in loaf position, drawn with only points and short lines in WebGL. It brea
 
 ## Running it
 
-No server or build step. I used the Live Server extension, but opening `cat.html` in a browser works too. Click anywhere to start the purr.
+No server or build step. I used the Live Server extension, but opening `index.html` in a browser works too. Click anywhere to start the purr.
 
 ## Controls
 
